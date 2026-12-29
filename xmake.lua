@@ -65,3 +65,38 @@ target("SKS-Lands")
     --  add_includedirs("src-client")
     --  add_files("src-client/**.cpp")
     end
+
+target("spatial_index_test")
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++20")
+    set_symbols("debug")
+    if is_plat("windows") then
+        add_defines("NOMINMAX", "UNICODE", "_HAS_CXX23=1")
+        set_exceptions("none") -- To avoid conflicts with /EHa.
+        add_cxflags("/EHa", "/utf-8", "/W4", "/w44265", "/w44289", "/w44296", "/w45263", "/w44738", "/w45204")
+        add_cxflags(
+            "/EHs",
+            "-Wno-microsoft-cast",
+            "-Wno-invalid-offsetof",
+            "-Wno-c++2b-extensions",
+            "-Wno-microsoft-include",
+            "-Wno-overloaded-virtual",
+            "-Wno-ignored-qualifiers",
+            "-Wno-missing-field-initializers",
+            "-Wno-potentially-evaluated-expression",
+            "-Wno-pragma-system-header-outside-header",
+            {tools = {"clang_cl"}}
+        )
+        set_toolchains("clang-cl")
+    end
+    add_packages("parallel-hashmap")
+    on_config(function(target)
+        import("core.project.project")
+        local pkg = project.required_package("sks-core")
+        if pkg then
+            target:add("includedirs", path.join(pkg:installdir(), "include"))
+        end
+    end)
+    add_includedirs("src", "include")
+    add_files("tests/SpatialIndexTest.cpp", "src/spatial/SpatialIndex.cpp")
