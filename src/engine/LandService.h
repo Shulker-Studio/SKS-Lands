@@ -194,6 +194,7 @@ public:
     [[nodiscard]] std::optional<LandInfo>       getLandInfo(int64_t landId) const;
     [[nodiscard]] std::optional<LandInfo>       getLandInfoAt(int32_t dimId, int32_t x, int32_t y, int32_t z) const;
     [[nodiscard]] std::optional<AreaEntry>      queryBestAreaAt(int32_t dimId, int32_t x, int32_t y, int32_t z) const;
+    [[nodiscard]] std::optional<int64_t>        findLandIdByAreaId(int64_t areaId) const;
     [[nodiscard]] std::vector<AreaEntry>        getLandAreas(int64_t landId) const;
     [[nodiscard]] std::vector<LandTrustEntry>   getLandTrustList(int64_t landId) const;
     [[nodiscard]] std::optional<TrustRole>      getTrustRole(int64_t landId, std::string_view targetId) const;

@@ -2,6 +2,7 @@
 
 #include "bridge/RankBridge.h"
 #include "bridge/TeamBridge.h"
+#include "command/LandCommand.h"
 #include "config/LandsConfig.h"
 #include "model/LandModels.h"
 
@@ -78,6 +79,7 @@ private:
     std::shared_ptr<SelectionManager> mSelectionManager;
     std::shared_ptr<LandForms>        mLandForms;
     std::unique_ptr<PermissionCache>  mPermCache;
+    LandCommand                       mLandCommand;
     RankBridge                        mRankBridge;
     TeamBridge                        mTeamBridge;
     LastLandMap                       mPlayerLastLand;

@@ -528,13 +528,22 @@ bool SksLands::enable() {
 
     registerPlaceholders();
     mLandForms->registerHubEntry();
+    mLandCommand.registerCommands({
+        .landService      = mLandService,
+        .selectionManager = mSelectionManager,
+        .landForms        = mLandForms,
+        .config           = &mConfig,
+        .rankBridge       = &mRankBridge,
+        .teamBridge       = &mTeamBridge,
+    });
     return true;
 }
 
 bool SksLands::disable() {
     getSelf().getLogger().debug("Disabling...");
 
-    // 1. Unregister PAPI placeholders & /sks UI Hub entries.
+    // 1. Deactivate /land command handlers, unregister PAPI placeholders & /sks UI Hub entries.
+    mLandCommand.unregister();
     sks::core::placeholder().unregisterByOwner(kModName);
     sks::core::uiHub().unregisterByOwner(kModName);
 

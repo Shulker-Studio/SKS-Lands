@@ -577,6 +577,15 @@ std::optional<AreaEntry> LandService::queryBestAreaAt(int32_t dimId, int32_t x, 
     return mSpatialIndex.queryAt(dimId, x, y, z);
 }
 
+std::optional<int64_t> LandService::findLandIdByAreaId(int64_t areaId) const {
+    std::shared_lock lock(mMutex);
+    auto const       area = mSpatialIndex.getAreaById(areaId);
+    if (!area.has_value() || area->alive == 0) {
+        return std::nullopt;
+    }
+    return area->landId;
+}
+
 std::vector<AreaEntry> LandService::getLandAreas(int64_t landId) const {
     std::shared_lock       lock(mMutex);
     std::vector<AreaEntry> result;
