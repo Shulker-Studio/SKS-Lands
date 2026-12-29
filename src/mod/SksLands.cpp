@@ -3,6 +3,7 @@
 #include "engine/LandService.h"
 #include "engine/PermissionCache.h"
 #include "event/LandChangedEventEmitter.h"
+#include "selector/SelectionManager.h"
 #include "sks/core/Core.h"
 #include "sks/core/CoreReloadEvent.h"
 #include "sks/core/DbService.h"
@@ -11,16 +12,23 @@
 #include "sks/core/UiHubService.h"
 #include "sks/lands/LandChangedEvent.h"
 #include "storage/LandRepository.h"
+#include "ui/LandForms.h"
 
 #include "ll/api/event/EventBus.h"
 #include "ll/api/event/player/PlayerDisconnectEvent.h"
+#include "ll/api/event/world/ServerLevelTickEvent.h"
 #include "ll/api/mod/RegisterHelper.h"
 #include "ll/api/service/Bedrock.h"
 #include "ll/api/service/ServiceManager.h"
 
+#include "mc/network/packet/SetTitlePacket.h"
+#include "mc/network/packet/SetTitlePacketPayload.h"
 #include "mc/world/actor/player/Player.h"
 #include "mc/world/level/Level.h"
 
+#include "fmt/format.h"
+
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -31,7 +39,42 @@ namespace sks::lands {
 
 namespace {
 
-constexpr std::string_view kModName = "SKS-Lands";
+constexpr std::string_view kModName                    = "SKS-Lands";
+constexpr uint64_t         kTransferPurgeIntervalTicks = 100;
+
+void sendActionBar(Player const& player, std::string const& text) {
+    SetTitlePacket pkt{SetTitlePacketPayload::TitleType::Actionbar, text, std::nullopt};
+    pkt.sendTo(player);
+}
+
+[[nodiscard]] std::string trWithFallback(
+    LandsConfigManager const& config,
+    std::string_view          key,
+    std::string_view          locale,
+    std::string_view          fallback
+) {
+    auto val = config.translate(key, locale);
+    if (val.empty() || val == key) {
+        return std::string{fallback};
+    }
+    return val;
+}
+
+[[nodiscard]] std::string fmt1(std::string_view tmpl, std::string const& a) {
+    try {
+        return fmt::vformat(tmpl, fmt::make_format_args(a));
+    } catch (...) {
+        return std::string{tmpl};
+    }
+}
+
+[[nodiscard]] std::string fmt2(std::string_view tmpl, std::string const& a, std::string const& b) {
+    try {
+        return fmt::vformat(tmpl, fmt::make_format_args(a, b));
+    } catch (...) {
+        return std::string{tmpl};
+    }
+}
 
 struct PlayerBlockLocation {
     int32_t dimId = 0;
@@ -239,7 +282,9 @@ void SksLands::wireBridgesAndCache() {
     mLandService->setPlayerTeamIdQueryFn(
         [this](std::string_view playerXuid) { return mTeamBridge.getPlayerTeamId(playerXuid); }
     );
-    mLandService->setIsPlayerOnlineFn([](std::string_view playerXuid) { return findOnlinePlayer(playerXuid) != nullptr; });
+    mLandService->setIsPlayerOnlineFn(
+        [](std::string_view playerXuid) { return findOnlinePlayer(playerXuid) != nullptr; }
+    );
 
     std::weak_ptr<LandService> weakSvc   = mLandService;
     PermissionCache*           cachePtr  = mPermCache.get();
@@ -259,6 +304,119 @@ void SksLands::wireBridgesAndCache() {
             return cachePtr->hasFlagAt(*svc, playerXuid, dimId, x, y, z, flagBit);
         }
     );
+}
+
+void SksLands::handlePlayerDisconnect(std::string_view playerXuid) {
+    if (playerXuid.empty()) {
+        return;
+    }
+    // Clean up all 5 per-player states:
+    // 1) SelectionManager selection (pos1/pos2) + 2) SelectionManager active particle preview
+    if (mSelectionManager) {
+        mSelectionManager->clearPlayer(playerXuid);
+    }
+    // 3) Pending transfers involving the player
+    if (mLandService) {
+        mLandService->cancelPendingTransfersForPlayer(playerXuid);
+    }
+    // 4) Permission cache entries
+    if (mPermCache) {
+        mPermCache->invalidatePlayer(playerXuid);
+    }
+    // 5) ActionBar last-shown land state
+    if (auto it = mPlayerLastLand.find(playerXuid); it != mPlayerLastLand.end()) {
+        mPlayerLastLand.erase(it);
+    }
+}
+
+void SksLands::pollActionBars() {
+    if (!mLandService) {
+        return;
+    }
+    auto const cfg = mConfig.get();
+    if (!cfg.notify.enableActionBar) {
+        if (!mPlayerLastLand.empty()) {
+            mPlayerLastLand.clear();
+        }
+        return;
+    }
+    auto level = ll::service::getLevel();
+    if (!level) {
+        return;
+    }
+
+    level->forEachPlayer([this](Player& player) -> bool {
+        if (player.isSimulated()) {
+            return true;
+        }
+        auto const xuid = player.getXuid();
+        if (xuid.empty()) {
+            return true;
+        }
+
+        auto const    feetPos = player.getFeetPos();
+        int32_t const dimId   = static_cast<int32_t>(player.getDimensionId());
+        int32_t const bx      = static_cast<int32_t>(std::floor(feetPos.x));
+        int32_t const by      = static_cast<int32_t>(std::floor(feetPos.y));
+        int32_t const bz      = static_cast<int32_t>(std::floor(feetPos.z));
+
+        auto const    currOpt  = mLandService->getLandAt(dimId, bx, by, bz);
+        int64_t const currId   = currOpt.has_value() ? currOpt->id : 0;
+        std::string   currName = currOpt.has_value() ? currOpt->name : std::string{};
+
+        auto const it      = mPlayerLastLand.find(xuid);
+        bool const hadPrev = it != mPlayerLastLand.end();
+        int64_t    prevId  = hadPrev ? it->second.landId : 0;
+
+        if (!hadPrev) {
+            mPlayerLastLand[xuid] = LastLandState{.landId = currId, .landName = currName};
+            if (currId != 0) {
+                auto const locale = player.getLocaleCode();
+                auto const msg    = fmt1(
+                    trWithFallback(mConfig, "sks.lands.actionbar.enter", locale, "进入领地: {}"),
+                    currName
+                );
+                sendActionBar(player, msg);
+            }
+            return true;
+        }
+
+        if (prevId == currId) {
+            if (it->second.landName != currName) {
+                // Land was renamed while standing inside; refresh stored name quietly.
+                it->second.landName = currName;
+            }
+            return true;
+        }
+
+        std::string const prevName = it->second.landName;
+        it->second.landId          = currId;
+        it->second.landName        = currName;
+
+        auto const locale = player.getLocaleCode();
+        if (prevId != 0 && currId != 0) {
+            // Merge nested or adjacent transitions into a single ActionBar update.
+            auto const msg = fmt2(
+                trWithFallback(mConfig, "sks.lands.actionbar.switch", locale, "离开 {}，进入 {}"),
+                prevName,
+                currName
+            );
+            sendActionBar(player, msg);
+        } else if (currId != 0) {
+            auto const msg = fmt1(
+                trWithFallback(mConfig, "sks.lands.actionbar.enter", locale, "进入领地: {}"),
+                currName
+            );
+            sendActionBar(player, msg);
+        } else if (prevId != 0) {
+            auto const msg = fmt1(
+                trWithFallback(mConfig, "sks.lands.actionbar.leave", locale, "离开领地: {}"),
+                prevName
+            );
+            sendActionBar(player, msg);
+        }
+        return true;
+    });
 }
 
 bool SksLands::load() {
@@ -305,6 +463,10 @@ bool SksLands::enable() {
     mPermCache = std::make_unique<PermissionCache>();
     wireBridgesAndCache();
 
+    mSelectionManager = std::make_shared<SelectionManager>(*mLandService, mConfig);
+    mLandForms =
+        std::make_shared<LandForms>(mLandService, mSelectionManager, mConfig, mRankBridge, mTeamBridge);
+
     auto& bus           = ll::event::EventBus::getInstance();
     mCoreReloadListener = bus.emplaceListener<sks::core::CoreReloadEvent>([this, &logger](sks::core::CoreReloadEvent&) {
         auto const configPath = getSelf().getConfigDir() / "config.json";
@@ -316,6 +478,12 @@ bool SksLands::enable() {
         if (mPermCache) {
             mPermCache->invalidateAll();
         }
+        if (!mConfig.get().notify.enableActionBar) {
+            mPlayerLastLand.clear();
+        }
+        if (mLandForms) {
+            mLandForms->registerHubEntry();
+        }
         if (cfgOk && langOk) {
             logger.info("Reloaded SKS-Lands configuration and language files.");
         } else {
@@ -325,24 +493,32 @@ bool SksLands::enable() {
 
     mPlayerDisconnectListener =
         bus.emplaceListener<ll::event::PlayerDisconnectEvent>([this](ll::event::PlayerDisconnectEvent& ev) {
-            auto const xuid = ev.self().getXuid();
-            if (xuid.empty()) {
-                return;
-            }
-            if (mPermCache) {
-                mPermCache->invalidatePlayer(xuid);
-            }
-            if (mLandService) {
-                mLandService->cancelPendingTransfersForPlayer(xuid);
-            }
+            handlePlayerDisconnect(ev.self().getXuid());
         });
 
     mLandChangedListener = bus.emplaceListener<LandChangedEvent>([this](LandChangedEvent const& ev) {
-        if (!mPermCache) {
-            return;
-        }
         if (ev.action() == LandChangeAction::Deleted) {
-            mPermCache->invalidateLand(ev.landId());
+            if (mPermCache) {
+                mPermCache->invalidateLand(ev.landId());
+            }
+            if (mSelectionManager) {
+                mSelectionManager->stopPreviewsForLand(ev.landId());
+            }
+        }
+    });
+
+    mTickCounter  = 0;
+    mTickListener = bus.emplaceListener<ll::event::ServerLevelTickEvent>([this](ll::event::ServerLevelTickEvent&) {
+        ++mTickCounter;
+        if (mSelectionManager) {
+            mSelectionManager->tickPreviews(mTickCounter);
+        }
+        auto const pollTicks = static_cast<uint64_t>(std::max(1, mConfig.get().notify.movePollTicks));
+        if ((mTickCounter % pollTicks) == 0) {
+            pollActionBars();
+        }
+        if (mLandService && (mTickCounter % kTransferPurgeIntervalTicks) == 0) {
+            mLandService->purgeExpiredPendingTransfers();
         }
     });
 
@@ -351,20 +527,26 @@ bool SksLands::enable() {
     }
 
     registerPlaceholders();
+    mLandForms->registerHubEntry();
     return true;
 }
 
 bool SksLands::disable() {
     getSelf().getLogger().debug("Disabling...");
 
-    // 1. Unregister PAPI placeholders.
+    // 1. Unregister PAPI placeholders & /sks UI Hub entries.
     sks::core::placeholder().unregisterByOwner(kModName);
+    sks::core::uiHub().unregisterByOwner(kModName);
 
     // 2. Unregister ILandService from ServiceManager.
     ll::service::ServiceManager::getInstance().unregisterService(getSelf());
 
     // 3. Remove EventBus listeners in reverse registration order.
     auto& bus = ll::event::EventBus::getInstance();
+    if (mTickListener) {
+        bus.removeListener(mTickListener);
+        mTickListener.reset();
+    }
     if (mLandChangedListener) {
         bus.removeListener(mLandChangedListener);
         mLandChangedListener.reset();
@@ -378,7 +560,19 @@ bool SksLands::disable() {
         mCoreReloadListener.reset();
     }
 
-    // 4. Detach DI callbacks before tearing down bridges & PermissionCache.
+    // 4. Shut down LandForms, clear SelectionManager & ActionBar state.
+    if (mLandForms) {
+        mLandForms->shutdown();
+        mLandForms.reset();
+    }
+    if (mSelectionManager) {
+        mSelectionManager->clearAll();
+        mSelectionManager.reset();
+    }
+    mPlayerLastLand.clear();
+    mTickCounter = 0;
+
+    // 5. Detach DI callbacks before tearing down bridges & PermissionCache.
     if (mLandService) {
         mLandService->setPermissionCheckFn({});
         mLandService->setIsPlayerOnlineFn({});
@@ -386,24 +580,23 @@ bool SksLands::disable() {
         mLandService->setTeamRoleQueryFn({});
     }
 
-    // 5. Unsubscribe soft-dependency bridges.
+    // 6. Unsubscribe soft-dependency bridges.
     mTeamBridge.unsubscribe();
     mRankBridge.unsubscribe();
 
-    // 6. Clear & destroy PermissionCache.
+    // 7. Clear & destroy PermissionCache.
     if (mPermCache) {
         mPermCache->clearDeps();
         mPermCache.reset();
     }
 
-    // 7. Unregister SKS-Core owner-scoped hooks / pending DB callbacks.
-    sks::core::uiHub().unregisterByOwner(kModName);
+    // 8. Cancel pending DB callbacks.
     sks::core::db().cancelByOwner(kModName);
     if (mRepo) {
         mRepo->cancelPendingCallbacks();
     }
 
-    // 8. Clear in-memory state and release service & repository.
+    // 9. Clear in-memory state and release service & repository.
     if (mLandService) {
         mLandService->clear();
         mLandService.reset();

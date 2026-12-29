@@ -3,17 +3,26 @@
 #include "bridge/RankBridge.h"
 #include "bridge/TeamBridge.h"
 #include "config/LandsConfig.h"
+#include "model/LandModels.h"
 
 #include "ll/api/event/ListenerBase.h"
 #include "ll/api/mod/NativeMod.h"
 
+#include <parallel_hashmap/phmap.h>
+
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <string>
+#include <string_view>
 
 namespace sks::lands {
 
+class LandForms;
 class LandRepository;
 class LandService;
 class PermissionCache;
+class SelectionManager;
 
 class SksLands {
 public:
@@ -34,8 +43,10 @@ public:
     [[nodiscard]] RankBridge&                  rankBridge() { return mRankBridge; }
     [[nodiscard]] RankBridge const&            rankBridge() const { return mRankBridge; }
     [[nodiscard]] TeamBridge&                  teamBridge() { return mTeamBridge; }
-    [[nodiscard]] TeamBridge const&            teamBridge() const { return mTeamBridge; }
-    [[nodiscard]] PermissionCache*             permissionCache() const { return mPermCache.get(); }
+    [[nodiscard]] TeamBridge const&                teamBridge() const { return mTeamBridge; }
+    [[nodiscard]] PermissionCache*                 permissionCache() const { return mPermCache.get(); }
+    [[nodiscard]] std::shared_ptr<SelectionManager> selectionManager() const { return mSelectionManager; }
+    [[nodiscard]] std::shared_ptr<LandForms>       landForms() const { return mLandForms; }
 
     /// @return True if the mod is loaded successfully.
     bool load();
@@ -47,20 +58,34 @@ public:
     bool disable();
 
 private:
+    struct LastLandState {
+        int64_t     landId = 0;
+        std::string landName;
+    };
+
+    using LastLandMap = phmap::flat_hash_map<std::string, LastLandState, StringHash, std::equal_to<>>;
+
     void registerPlaceholders();
     void wireBridgesAndCache();
     void handleTeamDisbanded(std::string_view teamId, std::string_view ownerXuid);
+    void handlePlayerDisconnect(std::string_view playerXuid);
+    void pollActionBars();
 
-    ll::mod::NativeMod&              mSelf;
-    LandsConfigManager               mConfig;
-    std::unique_ptr<LandRepository>  mRepo;
-    std::shared_ptr<LandService>     mLandService;
-    std::unique_ptr<PermissionCache> mPermCache;
-    RankBridge                       mRankBridge;
-    TeamBridge                       mTeamBridge;
-    ll::event::ListenerPtr           mCoreReloadListener;
-    ll::event::ListenerPtr           mPlayerDisconnectListener;
-    ll::event::ListenerPtr           mLandChangedListener;
+    ll::mod::NativeMod&               mSelf;
+    LandsConfigManager                mConfig;
+    std::unique_ptr<LandRepository>   mRepo;
+    std::shared_ptr<LandService>      mLandService;
+    std::shared_ptr<SelectionManager> mSelectionManager;
+    std::shared_ptr<LandForms>        mLandForms;
+    std::unique_ptr<PermissionCache>  mPermCache;
+    RankBridge                        mRankBridge;
+    TeamBridge                        mTeamBridge;
+    LastLandMap                       mPlayerLastLand;
+    uint64_t                          mTickCounter = 0;
+    ll::event::ListenerPtr            mCoreReloadListener;
+    ll::event::ListenerPtr            mPlayerDisconnectListener;
+    ll::event::ListenerPtr            mLandChangedListener;
+    ll::event::ListenerPtr            mTickListener;
 };
 
 } // namespace sks::lands
