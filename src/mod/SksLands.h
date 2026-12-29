@@ -23,6 +23,7 @@ class LandForms;
 class LandRepository;
 class LandService;
 class PermissionCache;
+class ProtectionEngine;
 class SelectionManager;
 
 class SksLands {
@@ -46,6 +47,7 @@ public:
     [[nodiscard]] TeamBridge&                  teamBridge() { return mTeamBridge; }
     [[nodiscard]] TeamBridge const&                teamBridge() const { return mTeamBridge; }
     [[nodiscard]] PermissionCache*                 permissionCache() const { return mPermCache.get(); }
+    [[nodiscard]] ProtectionEngine*                protectionEngine() const { return mProtectionEngine.get(); }
     [[nodiscard]] std::shared_ptr<SelectionManager> selectionManager() const { return mSelectionManager; }
     [[nodiscard]] std::shared_ptr<LandForms>       landForms() const { return mLandForms; }
 
@@ -79,6 +81,7 @@ private:
     std::shared_ptr<SelectionManager> mSelectionManager;
     std::shared_ptr<LandForms>        mLandForms;
     std::unique_ptr<PermissionCache>  mPermCache;
+    std::unique_ptr<ProtectionEngine> mProtectionEngine;
     LandCommand                       mLandCommand;
     RankBridge                        mRankBridge;
     TeamBridge                        mTeamBridge;

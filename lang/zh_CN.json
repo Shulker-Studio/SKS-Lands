@@ -87,6 +87,7 @@
   "sks.lands.msg.trust_added": "已更新信任对象: {}",
   "sks.lands.msg.trust_removed": "已移除信任对象。",
   "sks.lands.msg.trust_updated": "已更新信任角色。",
+  "sks.lands.protect.denied": "你没有此领地的操作权限。",
   "sks.lands.role.admin": "Admin (管理员，禁删/禁过户)",
   "sks.lands.role.member": "Member (成员)",
   "sks.lands.ui.common.back": "返回",

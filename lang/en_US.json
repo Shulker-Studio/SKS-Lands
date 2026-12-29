@@ -87,6 +87,7 @@
   "sks.lands.msg.trust_added": "Updated trust entry: {}",
   "sks.lands.msg.trust_removed": "Removed trust entry.",
   "sks.lands.msg.trust_updated": "Updated trust role.",
+  "sks.lands.protect.denied": "You do not have permission in this land.",
   "sks.lands.role.admin": "Admin (no delete/transfer)",
   "sks.lands.role.member": "Member",
   "sks.lands.ui.common.back": "Back",

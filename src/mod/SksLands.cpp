@@ -2,6 +2,7 @@
 
 #include "engine/LandService.h"
 #include "engine/PermissionCache.h"
+#include "engine/ProtectionEngine.h"
 #include "event/LandChangedEventEmitter.h"
 #include "selector/SelectionManager.h"
 #include "sks/core/Core.h"
@@ -323,7 +324,11 @@ void SksLands::handlePlayerDisconnect(std::string_view playerXuid) {
     if (mPermCache) {
         mPermCache->invalidatePlayer(playerXuid);
     }
-    // 5) ActionBar last-shown land state
+    // 5) ProtectionEngine deny feedback cooldown
+    if (mProtectionEngine) {
+        mProtectionEngine->handlePlayerDisconnect(playerXuid);
+    }
+    // 6) ActionBar last-shown land state
     if (auto it = mPlayerLastLand.find(playerXuid); it != mPlayerLastLand.end()) {
         mPlayerLastLand.erase(it);
     }
@@ -463,6 +468,9 @@ bool SksLands::enable() {
     mPermCache = std::make_unique<PermissionCache>();
     wireBridgesAndCache();
 
+    mProtectionEngine = std::make_unique<ProtectionEngine>(mLandService, mConfig, logger);
+    mProtectionEngine->syncConfig(mConfig.get().protections);
+
     mSelectionManager = std::make_shared<SelectionManager>(*mLandService, mConfig);
     mLandForms =
         std::make_shared<LandForms>(mLandService, mSelectionManager, mConfig, mRankBridge, mTeamBridge);
@@ -474,6 +482,9 @@ bool SksLands::enable() {
         bool const langOk     = mConfig.loadLang(getSelf().getLangDir(), logger);
         if (cfgOk && mLandService) {
             mLandService->updateConfig(mConfig.get());
+        }
+        if (cfgOk && mProtectionEngine) {
+            mProtectionEngine->syncConfig(mConfig.get().protections);
         }
         if (mPermCache) {
             mPermCache->invalidateAll();
@@ -569,7 +580,13 @@ bool SksLands::disable() {
         mCoreReloadListener.reset();
     }
 
-    // 4. Shut down LandForms, clear SelectionManager & ActionBar state.
+    // 4. Shut down ProtectionEngine (unhooks all mounted hooks & removes EventBus listeners).
+    if (mProtectionEngine) {
+        mProtectionEngine->shutdown();
+        mProtectionEngine.reset();
+    }
+
+    // 5. Shut down LandForms, clear SelectionManager & ActionBar state.
     if (mLandForms) {
         mLandForms->shutdown();
         mLandForms.reset();
