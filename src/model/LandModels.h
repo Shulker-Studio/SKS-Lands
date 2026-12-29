@@ -51,6 +51,12 @@ enum class LandOpError : uint8_t {
     TransferExpired,
     TransferSelf,
     AlreadyExists,
+    SameLandOverlap,
+    CrossDimension,
+    TargetNameConflict,
+    TargetQuotaExceeded,
+    PendingTransferExists,
+    TargetOffline,
     DbError,
     InternalError,
 };
@@ -105,6 +111,7 @@ struct LandRecord {
 
 struct PendingTransfer {
     int64_t     landId          = 0;
+    uint32_t    landRevision    = 0;
     std::string fromOwnerId;
     OwnerKind   fromOwnerKind   = OwnerKind::Invalid;
     std::string toOwnerId;
